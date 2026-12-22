@@ -15,7 +15,12 @@
   - 用户从浏览器直接复制的地址常带有 Web 控制台路径或单页应用 Hash（如 `http://192.168.1.100:8096/web/#/home.html` 或 `http://127.0.0.1:8096/web/`）；
   - `getBaseUrl()` 函数会自动剥离 `#.*`（Hash 片段）、`\?.*`（查询参数）、`/web(?:\/index\.html)?\/?`（Web 控制台路径）以及末尾斜杠，并补全协议头，确保所有底层请求均精准发往 Jellyfin REST API（如 `/Users/AuthenticateByName`、`/Items`、`/Audio/{id}/stream` 等），避免因请求被截断发往静态目录 `/web/` 而返回 404；
   - 音源中所有 API 模板端点均统一使用 `{{@js:getBaseUrl()}}` 动态解析基址。
-- **认证凭据 (`user` 与 `password`)**：通过 `loginUi` 表单输入，并通过硬件密钥库（OS Keychain / Encrypted Secrets）安全存储。
+- **三种登录方式 (`loginMethods`)**：
+  1. **用户名密码 (`password`)**：调用 `/Users/AuthenticateByName` 换取 `AccessToken` 并持久化至密钥库；
+  2. **Cookie / 令牌 (`cookie`)**：支持粘贴反向代理 Cookie、Jellyfin API Key / `AccessToken`，或 `jellyfin_credentials` JSON；
+  3. **登录页 (`webview`)**：打开 `{{@js:getWebLoginUrl()}}`（`/web/index.html`），桌面端自动捕获 `localStorage.jellyfin_credentials` 与 Cookie，移动端支持系统浏览器登录后手动粘贴回填。
+  - 通过 `header` 与 `ruleStream.headers` 自动附加 `Cookie` / `X-Emby-Token` 请求头。
+- **认证凭据 (`user` 与 `password`)**：通过 `loginUi` / `loginMethods` 输入，并通过硬件密钥库（OS Keychain / Encrypted Secrets）安全存储。
   - `loginUi` 声明结构：
     ```json
     "loginUi": [

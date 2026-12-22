@@ -1,13 +1,14 @@
 {
   "sourceUrl": "https://jellyfin.example.org",
   "sourceName": "Jellyfin",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "BBeBee",
   "sourceGroup": "self-hosted,jellyfin",
   "needsLyricSource": true,
-  "sourceComment": "Jellyfin media server music source. Host is configured via sourceUrl; credentials user and password are provided via loginUi.",
+  "sourceComment": "Jellyfin media server music source supporting password, cookie/token, and web login page sign-in.",
   "variableComment": "username:password",
   "concurrentRate": "5/1000",
+  "header": "={{@js:buildRequestHeaders()}}",
   "params": [
     "sourceurl",
     "user",
@@ -25,7 +26,99 @@
       "type": "password"
     }
   ],
-  "loginType": "form",
+  "loginMethods": [
+    {
+      "type": "password",
+      "paramMap": {
+        "username": "user",
+        "password": "password"
+      },
+      "fields": [
+        {
+          "id": "user",
+          "label": "Username",
+          "type": "text"
+        },
+        {
+          "id": "password",
+          "label": "Password",
+          "type": "password"
+        }
+      ],
+      "submitJs": "return loginWithPassword(params);"
+    },
+    {
+      "type": "cookie",
+      "paramMap": {
+        "cookie": "cookie"
+      },
+      "fields": [
+        {
+          "id": "cookie",
+          "label": "Cookie / API Key / jellyfin_credentials",
+          "type": "password",
+          "placeholder": "Paste Cookie, AccessToken/API Key, or jellyfin_credentials JSON"
+        }
+      ],
+      "submitJs": "return loginWithCookie(params);"
+    },
+    {
+      "type": "webview",
+      "webLoginUrl": "{{@js:getWebLoginUrl()}}",
+      "storageKeys": [
+        "jellyfin_credentials"
+      ],
+      "successUrlPattern": "/home",
+      "paramMap": {
+        "cookie": "cookie"
+      },
+      "fields": [
+        {
+          "id": "cookie",
+          "label": "Cookie / Token",
+          "type": "password",
+          "placeholder": "Paste Cookie, AccessToken, or jellyfin_credentials JSON"
+        }
+      ],
+      "submitJs": "return loginWithWebView(webLogin, params);"
+    }
+  ],
+  "locales": {
+    "en": {
+      "sourceComment": "Jellyfin media server music source supporting password, cookie/token, and web login page sign-in.",
+      "loginMethods": {
+        "password": {
+          "label": "Username & Password",
+          "description": "Sign in with your Jellyfin account credentials."
+        },
+        "cookie": {
+          "label": "Cookie / Token",
+          "description": "Paste a reverse-proxy Cookie, Jellyfin API Key/AccessToken, or jellyfin_credentials JSON."
+        },
+        "webview": {
+          "label": "Login Page",
+          "description": "Sign in via the Jellyfin web login page."
+        }
+      }
+    },
+    "zh": {
+      "sourceComment": "Jellyfin 媒体服务器音乐源，支持用户名密码、Cookie/令牌与登录页三种登录方式。",
+      "loginMethods": {
+        "password": {
+          "label": "用户名密码",
+          "description": "使用 Jellyfin 账号和密码登录。"
+        },
+        "cookie": {
+          "label": "Cookie / 令牌",
+          "description": "粘贴反向代理 Cookie、Jellyfin API Key/AccessToken 或 jellyfin_credentials JSON。"
+        },
+        "webview": {
+          "label": "登录页",
+          "description": "打开 Jellyfin 官方网页登录页完成登录。"
+        }
+      }
+    }
+  },
   "loginUrl": "{{@js:getBaseUrl()}}/Users/AuthenticateByName,{\"method\":\"POST\",\"headers\":{\"Content-Type\":\"application/json\",\"Authorization\":\"MediaBrowser Client=\\\"BBeBee\\\", Device=\\\"BBeBee\\\", DeviceId=\\\"bbebee-music-source\\\", Version=\\\"1.0.0\\\"\",\"X-Emby-Authorization\":\"MediaBrowser Client=\\\"BBeBee\\\", Device=\\\"BBeBee\\\", DeviceId=\\\"bbebee-music-source\\\", Version=\\\"1.0.0\\\"\"},\"body\":\"{\\\"Username\\\":\\\"{{login.user}}\\\",\\\"Pw\\\":\\\"{{login.password}}\\\"}\"}",
   "loginCheckJs": "// Validate Jellyfin authentication and API responses\nconst res = result || {};\nif (res.AccessToken) {\n  src.vars.put('token', res.AccessToken);\n  src.cache.put('token', res.AccessToken);\n  if (res.User && res.User.Id) {\n    src.vars.put('userId', res.User.Id);\n    src.cache.put('userId', res.User.Id);\n  }\n  if (res.ServerId) {\n    src.vars.put('serverId', res.ServerId);\n  }\n  return true;\n}\nif (typeof login !== 'undefined' && login && (login.user || login.password)) {\n  return false;\n}\nif (typeof res === 'string' && (res.includes('<!DOCTYPE') || res.includes('<html'))) {\n  return false;\n}\nif (res.error || res.ErrorMessage || res.Message === 'Unauthorized') {\n  return false;\n}\nreturn true;",
   "searchUrl": "{{@js:getBaseUrl()}}/Items?searchTerm={{key}}&IncludeItemTypes=Audio&Recursive=true&Limit=50&StartIndex={{@js:(page-1)*50}}&{{@js:auth()}}",
@@ -53,6 +146,7 @@
   },
   "ruleStream": {
     "url": "={{@js:getBaseUrl()}}/Audio/{{track.id}}/stream?static=true&{{@js:auth()}}",
+    "headers": "={{@js:buildStreamHeaders()}}",
     "seekable": "=true"
   },
   "ruleExplore": {

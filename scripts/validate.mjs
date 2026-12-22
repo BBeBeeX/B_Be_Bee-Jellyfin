@@ -134,7 +134,12 @@ export function validateJellyfinDocument(doc, filename = 'index.json') {
     }
   }
 
-  // 3. loginUi specification for Jellyfin
+  // 3. Reject legacy loginType ("form" / "variable")
+  if (doc.loginType === 'form' || doc.loginType === 'variable') {
+    at('loginType', `deprecated loginType "${doc.loginType}" is disallowed; use loginMethods instead`)
+  }
+
+  // 3a. loginUi specification for Jellyfin
   if (!Array.isArray(doc.loginUi)) {
     at('loginUi', 'must be an array of login field definitions')
   } else {
@@ -156,6 +161,31 @@ export function validateJellyfinDocument(doc, filename = 'index.json') {
       }
       if (typeof field.label !== 'string' || !field.label.trim()) {
         at(`loginUi[${idx}].label`, 'required string')
+      }
+    }
+  }
+
+  // 3b. loginMethods specification: password, cookie, and webview required
+  if (!Array.isArray(doc.loginMethods)) {
+    at('loginMethods', 'must be an array declaring password, cookie, and webview methods')
+  } else {
+    const types = doc.loginMethods.map((m) => m && m.type)
+    for (const requiredType of ['password', 'cookie', 'webview']) {
+      if (!types.includes(requiredType)) {
+        at('loginMethods', `must include "${requiredType}" login method`)
+      }
+    }
+    const webview = doc.loginMethods.find((m) => m && m.type === 'webview')
+    if (webview && (typeof webview.webLoginUrl !== 'string' || !webview.webLoginUrl.trim())) {
+      at('loginMethods.webview.webLoginUrl', 'required non-empty string')
+    }
+    for (const [idx, m] of doc.loginMethods.entries()) {
+      if (!m || typeof m !== 'object') {
+        at(`loginMethods[${idx}]`, 'must be an object')
+        continue
+      }
+      if (typeof m.submitJs !== 'string' || !m.submitJs.trim()) {
+        at(`loginMethods[${idx}].submitJs`, 'required non-empty string')
       }
     }
   }
@@ -522,6 +552,99 @@ export async function runNegativeTests() {
         passed++
       } else {
         console.error('  FAIL: loginCheckJs test mismatch:', { loginSuccess, loginFail, itemsSuccess, arraySuccess, htmlFail, errFail })
+        failed++
+      }
+
+      // Test 3 login methods in source.js (password, cookie/token, webview)
+      const authVars = new Map()
+      const authMockSrc = {
+        vars: {
+          get: (k) => authVars.get(k),
+          put: (k, v) => authVars.set(k, v),
+        },
+        cache: {
+          get: () => undefined,
+          put: () => undefined,
+        },
+        get: async (url, opts) => {
+          const hdr = (opts && opts.headers) || {}
+          if (url.includes('/Users/Me')) {
+            if (hdr['X-Emby-Token'] === 'tok-pw' || hdr['X-Emby-Token'] === 'tok-ls' || hdr['X-Emby-Token'] === 'tok-raw') {
+              return { status: 200, body: JSON.stringify({ Id: 'u-1', Name: 'Alice', ServerId: 's-1' }) }
+            }
+            if (hdr['Cookie'] && hdr['Cookie'].includes('proxy_sid=ok')) {
+              return { status: 200, body: JSON.stringify({ Id: 'u-proxy', Name: 'ProxyUser', ServerId: 's-1' }) }
+            }
+            return { status: 401, body: '' }
+          }
+          if (url.includes('/Items')) {
+            return { status: 200, body: JSON.stringify({ Items: [] }) }
+          }
+          return { status: 404, body: '' }
+        },
+        post: async (url, body) => {
+          if (url.includes('/Users/AuthenticateByName')) {
+            const payload = JSON.parse(body)
+            if (payload.Username === 'alice' && payload.Pw === 'secret') {
+              return {
+                status: 200,
+                body: JSON.stringify({
+                  AccessToken: 'tok-pw',
+                  User: { Id: 'u-1', Name: 'Alice' },
+                  ServerId: 's-1',
+                }),
+              }
+            }
+            return { status: 401, body: '' }
+          }
+          return { status: 404, body: '' }
+        },
+        parse: { json: (str) => JSON.parse(str) },
+      }
+      const authCtx = createContext({
+        src: authMockSrc,
+        source: { url: 'https://jellyfin.example.org/web/#/home.html' },
+        console,
+      })
+      runInContext(jsContent, authCtx)
+
+      const webUrl = runInContext('getWebLoginUrl()', authCtx)
+      const pwRes = await runInContext('loginWithPassword({ user: "alice", password: "secret" })', authCtx)
+      const pwBad = await runInContext('loginWithPassword({ user: "alice", password: "bad" })', authCtx)
+      authVars.clear()
+      const ckRes = await runInContext('loginWithCookie({ cookie: "proxy_sid=ok" })', authCtx)
+      const ckHeaders = JSON.parse(runInContext('buildRequestHeaders()', authCtx))
+      const ckAuthQ = await runInContext('auth()', authCtx)
+      authVars.clear()
+      const tokRes = await runInContext('loginWithCookie({ cookie: "tok-raw" })', authCtx)
+      const lsPayload = JSON.stringify({ Servers: [{ AccessToken: 'tok-ls', UserId: 'u-ls', Id: 'srv-ls' }] })
+      authVars.clear()
+      const wvRes = await runInContext(
+        `loginWithWebView({ localStorage: { jellyfin_credentials: ${JSON.stringify(lsPayload)} }, cookies: "proxy_sid=ok" }, {})`,
+        authCtx,
+      )
+      const wvStreamHeaders = JSON.parse(runInContext('buildStreamHeaders()', authCtx))
+
+      if (
+        webUrl === 'https://jellyfin.example.org/web/index.html' &&
+        pwRes.status === 'authenticated' &&
+        pwRes.displayName === 'Alice' &&
+        pwBad.status === 'error' &&
+        ckRes.status === 'authenticated' &&
+        ckHeaders.Cookie === 'proxy_sid=ok' &&
+        ckAuthQ === '' &&
+        tokRes.status === 'authenticated' &&
+        wvRes.status === 'authenticated' &&
+        wvRes.token === 'tok-ls' &&
+        wvStreamHeaders['X-Emby-Token'] === 'tok-ls' &&
+        wvStreamHeaders.Cookie === 'proxy_sid=ok'
+      ) {
+        console.log('  PASS: password, cookie/token, and webview login methods + headers work accurately')
+        passed++
+      } else {
+        console.error('  FAIL: 3-method login test mismatch:', {
+          webUrl, pwRes, pwBad, ckRes, ckHeaders, ckAuthQ, tokRes, wvRes, wvStreamHeaders,
+        })
         failed++
       }
     } catch (err) {

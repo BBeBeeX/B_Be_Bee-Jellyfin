@@ -43,6 +43,13 @@ function getStoredToken() {
 }
 
 /**
+ * 读取当前存储的 Jellyfin Cookie 字符串
+ */
+function getStoredCookie() {
+  return src.vars.get('cookie') || src.cache.get('cookie') || '';
+}
+
+/**
  * 读取当前存储的 Jellyfin 用户标识
  */
 function getUserId() {
@@ -52,6 +59,402 @@ function getUserId() {
     src.cache.get('userId') ||
     ''
   );
+}
+
+/**
+ * 获取 Jellyfin Web 登录页地址
+ */
+function getWebLoginUrl() {
+  const baseUrl = getBaseUrl();
+  return baseUrl ? baseUrl + '/web/index.html' : '';
+}
+
+/**
+ * 生成 Jellyfin 通用 Authorization / X-Emby-Authorization 请求头值
+ */
+function buildMediaBrowserAuthHeader() {
+  return (
+    'MediaBrowser Client="BBeBee", Device="BBeBee", ' +
+    'DeviceId="bbebee-music-source", Version="1.1.0"'
+  );
+}
+
+/**
+ * 构建全局请求头 JSON 字符串（用于 doc.header）
+ * 仅在存在 Cookie 或 Token 时附加对应头部，无数据时返回 "{}"
+ */
+function buildRequestHeaders() {
+  const headers = {};
+  const cookie = getStoredCookie();
+  const token = getStoredToken();
+  if (cookie) {
+    headers['Cookie'] = cookie;
+  }
+  if (token) {
+    headers['X-Emby-Token'] = token;
+  }
+  return JSON.stringify(headers);
+}
+
+/**
+ * 构建音频流请求头 JSON 字符串（用于 ruleStream.headers）
+ */
+function buildStreamHeaders() {
+  return buildRequestHeaders();
+}
+
+/**
+ * 从 jellyfin_credentials JSON 字符串中提取访问令牌、用户 ID 与服务器 ID
+ * @param {string} rawJson - localStorage.jellyfin_credentials 原文
+ */
+function parseJellyfinCredentialsJson(rawJson) {
+  const empty = { token: '', userId: '', serverId: '' };
+  if (!rawJson || typeof rawJson !== 'string') return empty;
+  try {
+    const parsed = src.parse.json(rawJson);
+    if (!parsed || typeof parsed !== 'object') return empty;
+    const servers = Array.isArray(parsed.Servers) ? parsed.Servers : [];
+    for (let i = 0; i < servers.length; i++) {
+      const s = servers[i];
+      if (s && s.AccessToken) {
+        return {
+          token: String(s.AccessToken),
+          userId: s.UserId ? String(s.UserId) : '',
+          serverId: s.Id ? String(s.Id) : '',
+        };
+      }
+    }
+    if (parsed.AccessToken) {
+      return {
+        token: String(parsed.AccessToken),
+        userId: parsed.UserId ? String(parsed.UserId) : '',
+        serverId: parsed.ServerId || parsed.Id ? String(parsed.ServerId || parsed.Id) : '',
+      };
+    }
+  } catch (e) {
+    // 非合法 JSON 时忽略
+  }
+  return empty;
+}
+
+/**
+ * 解析用户输入的 Cookie、API Key 或 jellyfin_credentials JSON
+ * @param {string} raw - 用户输入的凭据字符串
+ */
+function parseCookieAndToken(raw) {
+  const result = { cookieHeader: '', token: '', userId: '', serverId: '' };
+  if (!raw || typeof raw !== 'string') return result;
+
+  let text = raw.trim();
+  if (!text) return result;
+  text = text.replace(/^cookie:\s*/i, '').trim();
+
+  // 1. 支持直接粘贴 Jellyfin Web 的 jellyfin_credentials JSON
+  if (text.charAt(0) === '{') {
+    const creds = parseJellyfinCredentialsJson(text);
+    result.token = creds.token;
+    result.userId = creds.userId;
+    result.serverId = creds.serverId;
+    return result;
+  }
+
+  // 2. 支持 key=value; ... 形式的 Cookie 字符串，并从中提取可能的令牌键值
+  if (text.indexOf('=') !== -1) {
+    result.cookieHeader = text;
+    const parts = text.split(';');
+    for (let i = 0; i < parts.length; i++) {
+      const pair = parts[i].trim();
+      const eq = pair.indexOf('=');
+      if (eq <= 0) continue;
+      const k = pair.slice(0, eq).trim().toLowerCase();
+      const v = pair.slice(eq + 1).trim();
+      if (!v) continue;
+      if (
+        k === 'api_key' ||
+        k === 'apikey' ||
+        k === 'x-emby-token' ||
+        k === 'accesstoken' ||
+        k === 'token'
+      ) {
+        result.token = result.token || v;
+      } else if (k === 'userid' || k === 'user_id') {
+        result.userId = result.userId || v;
+      } else if (k === 'serverid' || k === 'server_id') {
+        result.serverId = result.serverId || v;
+      }
+    }
+    return result;
+  }
+
+  // 3. 纯令牌字符串（无 '=' 且无 ';'），视为 API Key / AccessToken
+  result.token = text;
+  return result;
+}
+
+/**
+ * 校验 Jellyfin 会话是否有效
+ * 优先请求 /Users/Me；若为无用户上下文的服务端 API Key（400/404），回退探测 /Items
+ * @param {string} token - AccessToken 或 API Key
+ * @param {string} cookieHeader - 可选 Cookie 请求头
+ */
+async function verifyJellyfinSession(token, cookieHeader) {
+  const baseUrl = getBaseUrl();
+  if (!baseUrl) {
+    return { ok: false, message: 'Missing Jellyfin server URL' };
+  }
+  const authHeader = buildMediaBrowserAuthHeader();
+  const headers = {
+    'Authorization': authHeader,
+    'X-Emby-Authorization': authHeader,
+  };
+  if (token) {
+    headers['X-Emby-Token'] = token;
+  }
+  if (cookieHeader) {
+    headers['Cookie'] = cookieHeader;
+  }
+
+  const query = token
+    ? '?apiKey=' + encodeURIComponent(token) + '&api_key=' + encodeURIComponent(token)
+    : '';
+
+  try {
+    const meRes = await src.get(baseUrl + '/Users/Me' + query, { headers: headers });
+    if (meRes && meRes.status === 200 && meRes.body) {
+      const bodyText = String(meRes.body);
+      if (bodyText.indexOf('<!DOCTYPE') === -1 && bodyText.indexOf('<html') === -1) {
+        const data = src.parse.json(bodyText);
+        if (data && typeof data === 'object' && !data.error && !data.ErrorMessage) {
+          return {
+            ok: true,
+            displayName: data.Name || 'Jellyfin',
+            userId: data.Id ? String(data.Id) : '',
+            serverId: data.ServerId ? String(data.ServerId) : '',
+          };
+        }
+      }
+    }
+
+    if (meRes && (meRes.status === 401 || meRes.status === 403)) {
+      return { ok: false, message: 'Unauthorized (HTTP ' + meRes.status + ')' };
+    }
+
+    // 回退探测 /Items，兼容仅授予服务端 API Key（无用户上下文）场景
+    const sep = query ? '&' : '?';
+    const itemsUrl =
+      baseUrl + '/Items' + query + sep + 'IncludeItemTypes=Audio&Recursive=true&Limit=1';
+    const itemsRes = await src.get(itemsUrl, { headers: headers });
+    if (itemsRes && itemsRes.status === 200 && itemsRes.body) {
+      const itemsText = String(itemsRes.body);
+      if (itemsText.indexOf('<!DOCTYPE') === -1 && itemsText.indexOf('<html') === -1) {
+        const itemsData = src.parse.json(itemsText);
+        if (itemsData && typeof itemsData === 'object' && Array.isArray(itemsData.Items)) {
+          return { ok: true, displayName: 'Jellyfin', userId: '', serverId: '' };
+        }
+      }
+    }
+
+    const statusCode = itemsRes && itemsRes.status ? itemsRes.status : (meRes && meRes.status ? meRes.status : 0);
+    return { ok: false, message: 'Session verification failed (HTTP ' + statusCode + ')' };
+  } catch (e) {
+    return { ok: false, message: 'Network error while verifying Jellyfin session' };
+  }
+}
+
+/**
+ * 方式 1：用户名密码登录
+ * @param {object} params - 映射后的登录参数 ({ user, password })
+ */
+async function loginWithPassword(params) {
+  const pObj = params || {};
+  const u = String(pObj.user || pObj.username || '').trim();
+  const p = String(pObj.password || '');
+  if (!u) {
+    return { status: 'error', message: 'Username is required' };
+  }
+
+  const baseUrl = getBaseUrl();
+  if (!baseUrl) {
+    return { status: 'error', message: 'Missing Jellyfin server URL' };
+  }
+
+  try {
+    const authHeader = buildMediaBrowserAuthHeader();
+    const authRes = await src.post(
+      baseUrl + '/Users/AuthenticateByName',
+      JSON.stringify({ Username: u, Pw: p }),
+      {
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': authHeader,
+          'X-Emby-Authorization': authHeader,
+        },
+      }
+    );
+    if (!authRes || authRes.status !== 200 || !authRes.body) {
+      const code = authRes && authRes.status ? authRes.status : 0;
+      return { status: 'error', message: 'Authentication failed (HTTP ' + code + ')' };
+    }
+    const data = src.parse.json(authRes.body);
+    if (!data || !data.AccessToken) {
+      return { status: 'error', message: 'Invalid username or password' };
+    }
+
+    const token = String(data.AccessToken);
+    const userId = data.User && data.User.Id ? String(data.User.Id) : '';
+    const serverId = data.ServerId ? String(data.ServerId) : '';
+    const displayName = (data.User && data.User.Name) || u;
+
+    src.vars.put('token', token);
+    src.cache.put('token', token);
+    if (userId) {
+      src.vars.put('userId', userId);
+      src.cache.put('userId', userId);
+    }
+    if (serverId) {
+      src.vars.put('serverId', serverId);
+    }
+
+    const extraVars = {};
+    if (userId) extraVars.userId = userId;
+    if (serverId) extraVars.serverId = serverId;
+    return {
+      status: 'authenticated',
+      displayName: displayName,
+      token: token,
+      vars: extraVars,
+    };
+  } catch (e) {
+    return { status: 'error', message: 'Failed to reach Jellyfin server' };
+  }
+}
+
+/**
+ * 方式 2：Cookie / API Key / jellyfin_credentials 登录
+ * @param {object} params - 映射后的登录参数 ({ cookie })
+ */
+async function loginWithCookie(params) {
+  const pObj = params || {};
+  const raw = String(pObj.cookie || '').trim();
+  if (!raw) {
+    return { status: 'error', message: 'Cookie or AccessToken is required' };
+  }
+
+  const parsed = parseCookieAndToken(raw);
+  if (!parsed.token && !parsed.cookieHeader) {
+    return { status: 'error', message: 'Could not parse Cookie or AccessToken' };
+  }
+
+  const check = await verifyJellyfinSession(parsed.token, parsed.cookieHeader);
+  if (!check.ok) {
+    return { status: 'error', message: check.message || 'Cookie or token rejected by server' };
+  }
+
+  const userId = check.userId || parsed.userId || '';
+  const serverId = check.serverId || parsed.serverId || '';
+  const extraVars = {};
+  if (parsed.token) {
+    src.vars.put('token', parsed.token);
+    src.cache.put('token', parsed.token);
+  }
+  if (parsed.cookieHeader) {
+    src.vars.put('cookie', parsed.cookieHeader);
+    src.cache.put('cookie', parsed.cookieHeader);
+  }
+  if (userId) {
+    src.vars.put('userId', userId);
+    src.cache.put('userId', userId);
+    extraVars.userId = userId;
+  }
+  if (serverId) {
+    src.vars.put('serverId', serverId);
+    extraVars.serverId = serverId;
+  }
+
+  const out = {
+    status: 'authenticated',
+    displayName: check.displayName || 'Jellyfin',
+    vars: extraVars,
+  };
+  if (parsed.token) out.token = parsed.token;
+  if (parsed.cookieHeader) out.cookies = parsed.cookieHeader;
+  return out;
+}
+
+/**
+ * 方式 3：通过对应登录页 (WebView) 登录并自动捕获会话凭据
+ * 桌面端自动提取 localStorage.jellyfin_credentials 与 Cookie；
+ * 移动端回退至用户在外部浏览器登录后手动粘贴的内容
+ * @param {object} webLogin - 宿主捕获的 WebView 快照 ({ url, cookies, localStorage, sessionStorage })
+ * @param {object} params - 手动回填参数 ({ cookie })
+ */
+async function loginWithWebView(webLogin, params) {
+  const wl = webLogin || {};
+  const ls = wl.localStorage || {};
+  let token = '';
+  let userId = '';
+  let serverId = '';
+  let cookieHeader = typeof wl.cookies === 'string' ? wl.cookies.trim() : '';
+
+  if (ls.jellyfin_credentials) {
+    const creds = parseJellyfinCredentialsJson(String(ls.jellyfin_credentials));
+    token = creds.token;
+    userId = creds.userId;
+    serverId = creds.serverId;
+  }
+
+  // 若未从 WebView 快照获取到令牌或 Cookie，回退到手动粘贴字段（移动端兜底）
+  if (!token && !cookieHeader && params && params.cookie) {
+    const fallback = parseCookieAndToken(String(params.cookie));
+    token = fallback.token;
+    userId = userId || fallback.userId;
+    serverId = serverId || fallback.serverId;
+    cookieHeader = cookieHeader || fallback.cookieHeader;
+  } else if (cookieHeader && !token) {
+    const parsedCk = parseCookieAndToken(cookieHeader);
+    token = parsedCk.token;
+    userId = userId || parsedCk.userId;
+    serverId = serverId || parsedCk.serverId;
+  }
+
+  if (!token && !cookieHeader) {
+    return { status: 'error', message: 'No Jellyfin AccessToken or Cookie captured from login page' };
+  }
+
+  const check = await verifyJellyfinSession(token, cookieHeader);
+  if (!check.ok) {
+    return { status: 'error', message: check.message || 'Captured session could not be verified' };
+  }
+
+  const finalUserId = check.userId || userId || '';
+  const finalServerId = check.serverId || serverId || '';
+  const extraVars = {};
+  if (token) {
+    src.vars.put('token', token);
+    src.cache.put('token', token);
+  }
+  if (cookieHeader) {
+    src.vars.put('cookie', cookieHeader);
+    src.cache.put('cookie', cookieHeader);
+  }
+  if (finalUserId) {
+    src.vars.put('userId', finalUserId);
+    src.cache.put('userId', finalUserId);
+    extraVars.userId = finalUserId;
+  }
+  if (finalServerId) {
+    src.vars.put('serverId', finalServerId);
+    extraVars.serverId = finalServerId;
+  }
+
+  const out = {
+    status: 'authenticated',
+    displayName: check.displayName || 'Jellyfin',
+    vars: extraVars,
+  };
+  if (token) out.token = token;
+  if (cookieHeader) out.cookies = cookieHeader;
+  return out;
 }
 
 let _authPromise = null;
@@ -65,6 +468,11 @@ async function auth() {
   let token = getStoredToken();
   if (token) {
     return 'apiKey=' + encodeURIComponent(token) + '&api_key=' + encodeURIComponent(token);
+  }
+
+  // 若已通过反向代理 Cookie 登录，则不强制使用用户名密码换取 Token
+  if (getStoredCookie()) {
+    return '';
   }
 
   // 尝试读取独立凭据 user 与 password，或兼容单个 var (user:password)

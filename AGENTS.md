@@ -29,6 +29,7 @@ It is an independent source repository following the BBeBee v3 source artifact c
   ]
   ```
   `params` only lists `["sourceurl", "user", "password"]`. Do NOT add `username` or `token` to `params`, which would cause duplicated input fields in the BBeBee configuration modal.
+- **Three Login Methods (`loginMethods`)**: Do NOT use legacy `"loginType": "form"`. Always declare `password`, `cookie`, and `webview` in `loginMethods`, with `locales` (`en`/`zh`), `header`, and `ruleStream.headers` powered by `buildRequestHeaders()` / `buildStreamHeaders()`.
 - **Session & Auth validation (`loginCheckJs`)**:
   - `loginCheckJs` is evaluated on **both** the `/Users/AuthenticateByName` login response and **every** regular API fetch via `fetchChecked`.
   - It must store `token`, `userId`, `serverId` on login responses, but safely return `true` for standard data payloads (e.g. `{ Items: [...] }`) to avoid false session invalidation (`the session for ... is no longer valid`).
