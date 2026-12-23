@@ -224,7 +224,7 @@ async function run() {
   console.log('  ✓ 音频串流及 Seekable 拖拽分段请求完全正常')
 
   // ── [Step 9] 封面图片与歌词接口测试 (Artwork & ruleLyric) ──
-  console.log('\n[9/9] 测试封面图片与歌词接口 (Artwork & Lyrics)...')
+  console.log('\n[9/10] 测试封面图片与歌词接口 (Artwork & Lyrics)...')
   // 封面图
   const coverUrl = `${baseUrl}/Items/${sampleTrack.coverId}/Images/Primary?fillWidth=300&fillHeight=300&quality=90&${authQuery}`
   const coverRes = await fetch(coverUrl)
@@ -242,6 +242,22 @@ async function run() {
   } else {
     console.log('  当前音频在服务端未内嵌同步歌词 (404/Empty)')
     console.log('  ✓ needsLyricSource=true 生效，已顺利触发应用外接歌词源 (如 LRCLIB) 降级兜底')
+  }
+
+  // ── [Step 10] 收藏列表与歌单详情测试 (ruleFavorites & rulePlaylist) ──
+  console.log('\n[10/10] 测试收藏列表与歌单详情 (ruleFavorites & rulePlaylist)...')
+  const favResult = await runInContext('getJellyfinFavorites(1)', sandbox)
+  console.log(`  收藏分区数: ${favResult.sections.length}, hasMore: ${favResult.hasMore}`)
+  for (const sec of favResult.sections) {
+    console.log(`  - 分区 [${sec.id}] "${sec.title}" (${sec.layout}): ${sec.items.length} 项`)
+  }
+  const playlistSection = favResult.sections.find((s) => s.id === 'playlists')
+  if (playlistSection && playlistSection.items.length > 0) {
+    const firstPl = playlistSection.items[0]
+    const plDetail = await runInContext(`getJellyfinPlaylist(${JSON.stringify(firstPl.id)}, { limit: 20 })`, sandbox)
+    console.log(`  ✓ 歌单详情 "${plDetail.name}": ${plDetail.items.length}/${plDetail.trackCount} 首曲目`)
+  } else {
+    console.log('  当前账号暂无歌单，跳过歌单详情抽样')
   }
 
   console.log('\n' + '='.repeat(70))

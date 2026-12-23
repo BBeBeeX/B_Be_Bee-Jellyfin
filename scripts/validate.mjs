@@ -21,6 +21,8 @@ const RULE_FIELDS = {
   ruleAlbum: ['title', 'artist', 'artwork', 'year', 'description', 'trackCount', 'trackListUrl', 'childUrl'],
   ruleStream: ['url', 'headers', 'mimeType', 'codec', 'bitrateKbps', 'sampleRate', 'byteLength', 'seekable', 'expiresAt', 'quality', 'qualities'],
   ruleRecommend: ['trackList', 'title', 'trackId', 'artist', 'album', 'albumId', 'artwork', 'durationMs', 'quality', 'streamUrl', 'childUrl', 'kind'],
+  ruleFavorites: ['favorites', 'trackList', 'title', 'trackId', 'artist', 'album', 'albumId', 'artwork', 'durationMs', 'quality', 'streamUrl', 'childUrl', 'kind'],
+  rulePlaylist: ['playlist', 'name', 'description', 'artwork', 'trackList', 'trackId', 'title', 'artist', 'durationMs'],
   ruleLyric: ['lyric', 'format', 'offsetMs'],
 }
 
@@ -128,7 +130,7 @@ export function validateJellyfinDocument(doc, filename = 'index.json') {
   }
 
   // 2. Scalars
-  for (const key of ['sourceGroup', 'sourceIcon', 'sourceComment', 'variableComment', 'jsLib', 'concurrentRate', 'loginType', 'loginUrl', 'loginCheckJs', 'recommendUrl', 'searchUrl', 'exploreUrl']) {
+  for (const key of ['sourceGroup', 'sourceIcon', 'sourceComment', 'variableComment', 'jsLib', 'concurrentRate', 'loginType', 'loginUrl', 'loginCheckJs', 'recommendUrl', 'favoritesUrl', 'searchUrl', 'exploreUrl']) {
     if (doc[key] !== undefined && typeof doc[key] !== 'string') {
       at(key, 'must be a string')
     }
@@ -646,6 +648,186 @@ export async function runNegativeTests() {
           webUrl, pwRes, pwBad, ckRes, ckHeaders, ckAuthQ, tokRes, wvRes, wvStreamHeaders,
         })
         failed++
+      }
+
+      // 11. Schema check: ruleFavorites unknown field rejection
+      {
+        const badFavDoc = {
+          sourceUrl: 'https://test',
+          sourceName: 'Test',
+          loginUi: [{ id: 'user', label: 'User', type: 'text' }, { id: 'password', label: 'Pass', type: 'password' }],
+          loginMethods: [
+            { type: 'password', submitJs: 'return {}' },
+            { type: 'cookie', submitJs: 'return {}' },
+            { type: 'webview', webLoginUrl: 'https://test/web', submitJs: 'return {}' },
+          ],
+          ruleStream: { url: 'https://test/stream' },
+          ruleFavorites: { unknownKey: '$.foo' },
+        }
+        const issues = validateJellyfinDocument(badFavDoc)
+        assertHasError('Reject unknown field in ruleFavorites', issues, ['ruleFavorites.unknownKey'])
+      }
+
+      // 12. Favorites & Playlist unit tests
+      {
+        let favMode = 'normal'
+        let plFallback = false
+        const favVars = new Map([
+          ['token', 'fav-tok'],
+          ['userId', 'u-fav'],
+        ])
+        const favMockSrc = {
+          vars: { get: (k) => favVars.get(k), put: (k, v) => favVars.set(k, v) },
+          cache: { get: () => undefined, put: () => undefined },
+          t: (k, fb) => ({ 'favorites.albums': '收藏的专辑', 'favorites.playlists': '歌单', 'favorites.tracks': '收藏的歌曲' }[k] || fb),
+          parse: { json: (s) => JSON.parse(s) },
+          get: async (url, opts) => {
+            const hdr = (opts && opts.headers) || {}
+            if (hdr['X-Emby-Token'] !== 'fav-tok') {
+              return { status: 401, body: '' }
+            }
+            if (favMode === '401') {
+              return { status: 401, body: '' }
+            }
+            if (favMode === 'empty') {
+              return { status: 200, body: JSON.stringify({ Items: [], TotalRecordCount: 0 }) }
+            }
+            if (url.includes('/Users/u-fav/Items?IncludeItemTypes=MusicAlbum&Filters=IsFavorite')) {
+              return {
+                status: 200,
+                body: JSON.stringify({
+                  Items: [{ Id: 'alb-1', Name: 'Fav Album', AlbumArtist: 'Artist One' }],
+                  TotalRecordCount: 1,
+                }),
+              }
+            }
+            if (url.includes('/Users/u-fav/Items?IncludeItemTypes=Playlist')) {
+              return {
+                status: 200,
+                body: JSON.stringify({
+                  Items: [
+                    { Id: 'pl-1', Name: 'Chill Mix', Overview: 'Relax', MediaType: 'Audio' },
+                    { Id: 'pl-vid', Name: 'Movies', MediaType: 'Video' },
+                  ],
+                  TotalRecordCount: 2,
+                }),
+              }
+            }
+            if (url.includes('/Users/u-fav/Items?IncludeItemTypes=Audio&Filters=IsFavorite')) {
+              if (url.includes('StartIndex=50')) {
+                return {
+                  status: 200,
+                  body: JSON.stringify({
+                    Items: [{ Id: 'tr-2', Name: 'Fav Song 2', Type: 'Audio', Artists: ['Singer B'], Album: 'Alb B', AlbumId: 'alb-b', RunTimeTicks: 2000000000, Container: 'mp3' }],
+                    TotalRecordCount: 51,
+                  }),
+                }
+              }
+              return {
+                status: 200,
+                body: JSON.stringify({
+                  Items: [{ Id: 'tr-1', Name: 'Fav Song 1', Type: 'Audio', Artists: ['Singer A'], Album: 'Alb A', AlbumId: 'alb-a', RunTimeTicks: 1800000000, Container: 'flac', ImageTags: { Primary: 'p1' } }],
+                  TotalRecordCount: 51,
+                }),
+              }
+            }
+            if (url.includes('/Playlists/pl-1/Items')) {
+              if (plFallback) return { status: 404, body: '' }
+              return {
+                status: 200,
+                body: JSON.stringify({
+                  Items: [{ Id: 'pt-1', Name: 'PL Track 1', Type: 'Audio', Artists: ['P Artist'], Album: 'P Album', AlbumId: 'pa-1', RunTimeTicks: 1200000000, Container: 'opus' }],
+                  TotalRecordCount: 2,
+                }),
+              }
+            }
+            if (url.includes('/Users/u-fav/Items?ParentId=pl-1')) {
+              return {
+                status: 200,
+                body: JSON.stringify({
+                  Items: [{ Id: 'pt-fb', Name: 'Fallback Track', Type: 'Audio', Artists: ['FB'], RunTimeTicks: 900000000 }],
+                  TotalRecordCount: 1,
+                }),
+              }
+            }
+            if (url.includes('/Users/u-fav/Items/pl-1')) {
+              return { status: 200, body: JSON.stringify({ Id: 'pl-1', Name: 'Chill Mix', Overview: 'Relax' }) }
+            }
+            return { status: 404, body: '' }
+          },
+        }
+        const favCtx = createContext({
+          src: favMockSrc,
+          source: { url: 'https://jellyfin.example.org/web/#/home' },
+          console,
+        })
+        runInContext(jsContent, favCtx)
+
+        const page1 = await runInContext('getJellyfinFavorites(1)', favCtx)
+        const page2 = await runInContext('getJellyfinFavorites(2)', favCtx)
+        const albSec = page1.sections.find((s) => s.id === 'favorite-albums')
+        const plSec = page1.sections.find((s) => s.id === 'playlists')
+        const trSec = page1.sections.find((s) => s.id === 'favorite-tracks')
+        const p2TrSec = page2.sections.find((s) => s.id === 'favorite-tracks')
+
+        const page1Ok =
+          page1.hasMore === true &&
+          page1.cursor === '2' &&
+          albSec && albSec.title === '收藏的专辑' && albSec.layout === 'shelf' &&
+          albSec.items.length === 1 && Boolean(albSec.items[0].childUrl) && albSec.items[0].kind === 'album' &&
+          plSec && plSec.title === '歌单' && plSec.items.length === 1 && plSec.items[0].id === 'pl-1' &&
+          trSec && trSec.title === '收藏的歌曲' && trSec.layout === 'tracks' &&
+          trSec.items[0].durationMs === 180000 && !('childUrl' in trSec.items[0])
+
+        const page2Ok =
+          page2.sections.length === 1 &&
+          p2TrSec && p2TrSec.items[0].id === 'tr-2' &&
+          page2.hasMore === false && page2.cursor === undefined
+
+        if (page1Ok && page2Ok) {
+          console.log('  PASS: getJellyfinFavorites handles page 1 sections, video filtering, pagination, and page 2 tracks')
+          passed++
+        } else {
+          console.error('  FAIL: getJellyfinFavorites unexpected result:', { page1, page2 })
+          failed++
+        }
+
+        favMode = 'empty'
+        const emptyRes = await runInContext('getJellyfinFavorites(1)', favCtx)
+        favMode = '401'
+        let threw401 = false
+        try {
+          await runInContext('getJellyfinFavorites(1)', favCtx)
+        } catch {
+          threw401 = true
+        }
+        if (emptyRes.sections.length === 0 && emptyRes.hasMore === false && threw401) {
+          console.log('  PASS: getJellyfinFavorites handles empty state gracefully and throws on 401')
+          passed++
+        } else {
+          console.error('  FAIL: getJellyfinFavorites empty/401 mismatch:', { emptyRes, threw401 })
+          failed++
+        }
+
+        favMode = 'normal'
+        const plRes = await runInContext('getJellyfinPlaylist("pl-1", { limit: 1, cursor: "1" })', favCtx)
+        plFallback = true
+        const plFbRes = await runInContext('getJellyfinPlaylist("pl-1", { limit: 50 })', favCtx)
+        if (
+          plRes.name === 'Chill Mix' &&
+          plRes.description === 'Relax' &&
+          plRes.trackCount === 2 &&
+          plRes.hasMore === true &&
+          plRes.cursor === '2' &&
+          plRes.items[0].id === 'pt-1' &&
+          plFbRes.items[0].id === 'pt-fb'
+        ) {
+          console.log('  PASS: getJellyfinPlaylist returns metadata, tracks, pagination, and /Items?ParentId fallback')
+          passed++
+        } else {
+          console.error('  FAIL: getJellyfinPlaylist unexpected result:', { plRes, plFbRes })
+          failed++
+        }
       }
     } catch (err) {
       console.error('  FAIL: runtime functional tests threw error:', err.message)

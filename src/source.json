@@ -1,7 +1,7 @@
 {
   "sourceUrl": "https://jellyfin.example.org",
   "sourceName": "Jellyfin",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "BBeBee",
   "sourceGroup": "self-hosted,jellyfin",
   "needsLyricSource": true,
@@ -86,6 +86,11 @@
   "locales": {
     "en": {
       "sourceComment": "Jellyfin media server music source supporting password, cookie/token, and web login page sign-in.",
+      "strings": {
+        "favorites.albums": "Favorite Albums",
+        "favorites.playlists": "Playlists",
+        "favorites.tracks": "Favorite Songs"
+      },
       "loginMethods": {
         "password": {
           "label": "Username & Password",
@@ -103,6 +108,11 @@
     },
     "zh": {
       "sourceComment": "Jellyfin 媒体服务器音乐源，支持用户名密码、Cookie/令牌与登录页三种登录方式。",
+      "strings": {
+        "favorites.albums": "收藏的专辑",
+        "favorites.playlists": "歌单",
+        "favorites.tracks": "收藏的歌曲"
+      },
       "loginMethods": {
         "password": {
           "label": "用户名密码",
@@ -132,6 +142,12 @@
     "kind": "=album",
     "artwork": "={{@js:getBaseUrl()}}/Items/{{item.coverId}}/Images/Primary?fillWidth=300&fillHeight=300&quality=90&{{@js:auth()}}",
     "childUrl": "$.childUrl"
+  },
+  "ruleFavorites": {
+    "favorites": "@js:\nreturn getJellyfinFavorites(page);"
+  },
+  "rulePlaylist": {
+    "playlist": "@js:\nreturn getJellyfinPlaylist(id, page);"
   },
   "ruleSearch": {
     "trackList": "@js:\n// Extract songs from search result\nreturn getSearchSongs(result);",

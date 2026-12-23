@@ -75,15 +75,15 @@ function getWebLoginUrl() {
 function buildMediaBrowserAuthHeader() {
   return (
     'MediaBrowser Client="BBeBee", Device="BBeBee", ' +
-    'DeviceId="bbebee-music-source", Version="1.1.0"'
+    'DeviceId="bbebee-music-source", Version="1.2.0"'
   );
 }
 
 /**
- * 构建全局请求头 JSON 字符串（用于 doc.header）
- * 仅在存在 Cookie 或 Token 时附加对应头部，无数据时返回 "{}"
+ * 构建全局请求头对象
+ * 仅在存在 Cookie 或 Token 时附加对应头部
  */
-function buildRequestHeaders() {
+function buildRequestHeadersObject() {
   const headers = {};
   const cookie = getStoredCookie();
   const token = getStoredToken();
@@ -93,7 +93,15 @@ function buildRequestHeaders() {
   if (token) {
     headers['X-Emby-Token'] = token;
   }
-  return JSON.stringify(headers);
+  return headers;
+}
+
+/**
+ * 构建全局请求头 JSON 字符串（用于 doc.header）
+ * 仅在存在 Cookie 或 Token 时附加对应头部，无数据时返回 "{}"
+ */
+function buildRequestHeaders() {
+  return JSON.stringify(buildRequestHeadersObject());
 }
 
 /**
@@ -783,4 +791,457 @@ async function getJellyfinLyrics() {
   } catch (e) {
     return '';
   }
+}
+
+/**
+ * 读取本地化文案，宿主未提供 src.t 时回退至默认文本
+ * @param {string} key - 本地化键名
+ * @param {string} fallback - 默认文案
+ */
+function translateText(key, fallback) {
+  if (typeof src !== 'undefined' && src && typeof src.t === 'function') {
+    try {
+      const text = src.t(key, fallback);
+      if (typeof text === 'string' && text.trim()) {
+        return text;
+      }
+    } catch (e) {
+      // 忽略异常并使用回退文案
+    }
+  }
+  return fallback;
+}
+
+/**
+ * 安全拼接鉴权查询参数，避免 Cookie-only 模式下出现多余的 '?' 或 '&'
+ * @param {string} url - 基础 URL
+ * @param {string} authQ - auth() 返回的查询参数字符串
+ */
+function appendAuthQuery(url, authQ) {
+  if (!authQ) return url;
+  return url + (url.indexOf('?') === -1 ? '?' : '&') + authQ;
+}
+
+/**
+ * 构建 Jellyfin 条目主封面图 URL
+ * @param {string} itemId - 专辑、歌单或音频项 ID
+ * @param {string} authQ - 鉴权查询参数
+ */
+function buildJellyfinImageUrl(itemId, authQ) {
+  const baseUrl = getBaseUrl();
+  if (!baseUrl || !itemId) return '';
+  const url =
+    baseUrl +
+    '/Items/' +
+    encodeURIComponent(String(itemId)) +
+    '/Images/Primary?fillWidth=300&fillHeight=300&quality=90';
+  return appendAuthQuery(url, authQ);
+}
+
+/**
+ * 请求 Jellyfin JSON 接口并统一处理鉴权失效与 HTML 登录页重定向
+ * @param {string} url - 目标完整 URL
+ * @param {object} headers - 请求头对象
+ */
+async function fetchJellyfinJson(url, headers) {
+  try {
+    const res = await src.get(url, { headers: headers || {} });
+    const status = res && typeof res.status === 'number' ? res.status : 0;
+    if (status === 401 || status === 403) {
+      return { ok: false, status: status, unauthorized: true, data: null };
+    }
+    if (!res || status !== 200 || !res.body) {
+      return { ok: false, status: status, unauthorized: false, data: null };
+    }
+    const bodyText = String(res.body);
+    if (bodyText.indexOf('<!DOCTYPE') !== -1 || bodyText.indexOf('<html') !== -1) {
+      return { ok: false, status: status, unauthorized: true, data: null };
+    }
+    const data = src.parse.json(bodyText);
+    if (!data || typeof data !== 'object') {
+      return { ok: false, status: status, unauthorized: false, data: null };
+    }
+    return { ok: true, status: status, unauthorized: false, data: data };
+  } catch (e) {
+    return { ok: false, status: 0, unauthorized: false, data: null };
+  }
+}
+
+/**
+ * 解析当前登录用户的 Jellyfin UserId
+ * 优先读取缓存变量；缺失时调用 /Users/Me 补全（兼容无用户上下文的服务端 API Key）
+ * @param {string} authQ - 鉴权查询参数
+ * @param {object} headers - 请求头对象
+ */
+async function ensureUserId(authQ, headers) {
+  const existing = getUserId();
+  if (existing) {
+    return { userId: String(existing), unauthorized: false };
+  }
+  const baseUrl = getBaseUrl();
+  if (!baseUrl) {
+    return { userId: '', unauthorized: false };
+  }
+  const meUrl = appendAuthQuery(baseUrl + '/Users/Me', authQ);
+  const res = await fetchJellyfinJson(meUrl, headers);
+  if (res.unauthorized) {
+    return { userId: '', unauthorized: true };
+  }
+  if (res.ok && res.data && res.data.Id) {
+    const uid = String(res.data.Id);
+    src.vars.put('userId', uid);
+    src.cache.put('userId', uid);
+    return { userId: uid, unauthorized: false };
+  }
+  return { userId: '', unauthorized: false };
+}
+
+/**
+ * 解析分页参数为从 1 开始的页码
+ * @param {number|object} page - 宿主传入的页码数字或 PageRequest 对象
+ */
+function parsePageNumber(page) {
+  if (typeof page === 'number' && Number.isFinite(page)) {
+    return Math.max(1, Math.floor(page));
+  }
+  if (page && typeof page === 'object' && page.cursor !== undefined) {
+    const n = Number(page.cursor);
+    if (Number.isFinite(n) && n >= 1) {
+      return Math.floor(n);
+    }
+  }
+  return 1;
+}
+
+/**
+ * 获取 Jellyfin 登录用户的收藏页数据（收藏的专辑、歌单、收藏的歌曲）
+ * 第 1 页并发拉取三类内容；第 2 页起仅分页拉取收藏的歌曲
+ * @param {number|object} page - 页码（ruleFavorites.favorites 传入从 1 开始的数字）
+ */
+async function getJellyfinFavorites(page) {
+  const PAGE_SIZE = 50;
+  const pageNum = parsePageNumber(page);
+  const startIndex = (pageNum - 1) * PAGE_SIZE;
+
+  const baseUrl = getBaseUrl();
+  if (!baseUrl) {
+    return { sections: [], hasMore: false };
+  }
+
+  const authQ = await auth();
+  const headers = buildRequestHeadersObject();
+  const userInfo = await ensureUserId(authQ, headers);
+  if (userInfo.unauthorized) {
+    throw new Error('Unauthorized (HTTP 401)');
+  }
+
+  const userId = userInfo.userId;
+  const itemsEndpoint = userId
+    ? baseUrl + '/Users/' + encodeURIComponent(userId) + '/Items'
+    : baseUrl + '/Items';
+
+  const tracksUrl = appendAuthQuery(
+    itemsEndpoint +
+      '?IncludeItemTypes=Audio&Filters=IsFavorite&Recursive=true' +
+      '&SortBy=DateCreated&SortOrder=Descending' +
+      '&Limit=' + PAGE_SIZE + '&StartIndex=' + startIndex,
+    authQ
+  );
+
+  let albumsRes = null;
+  let playlistsRes = null;
+  let tracksRes = null;
+
+  if (pageNum === 1) {
+    const albumsUrl = appendAuthQuery(
+      itemsEndpoint +
+        '?IncludeItemTypes=MusicAlbum&Filters=IsFavorite&Recursive=true' +
+        '&SortBy=DateCreated&SortOrder=Descending&Limit=50',
+      authQ
+    );
+    const playlistsUrl = appendAuthQuery(
+      itemsEndpoint +
+        '?IncludeItemTypes=Playlist&Recursive=true' +
+        '&SortBy=SortName&SortOrder=Ascending&Limit=50',
+      authQ
+    );
+    const results = await Promise.all([
+      fetchJellyfinJson(albumsUrl, headers),
+      fetchJellyfinJson(playlistsUrl, headers),
+      fetchJellyfinJson(tracksUrl, headers),
+    ]);
+    albumsRes = results[0];
+    playlistsRes = results[1];
+    tracksRes = results[2];
+
+    if (albumsRes.unauthorized || playlistsRes.unauthorized || tracksRes.unauthorized) {
+      throw new Error('Jellyfin session expired or unauthorized');
+    }
+    if (!albumsRes.ok && !playlistsRes.ok && !tracksRes.ok) {
+      const code = tracksRes.status || albumsRes.status || playlistsRes.status || 0;
+      throw new Error('Failed to load Jellyfin favorites (HTTP ' + code + ')');
+    }
+  } else {
+    tracksRes = await fetchJellyfinJson(tracksUrl, headers);
+    if (tracksRes.unauthorized) {
+      throw new Error('Jellyfin session expired or unauthorized');
+    }
+    if (!tracksRes.ok) {
+      throw new Error('Failed to load Jellyfin favorites (HTTP ' + (tracksRes.status || 0) + ')');
+    }
+  }
+
+  const sections = [];
+
+  if (pageNum === 1 && albumsRes && albumsRes.ok && albumsRes.data) {
+    const rawAlbums = Array.isArray(albumsRes.data.Items) ? albumsRes.data.Items : [];
+    const albumItems = rawAlbums
+      .filter(function (item) {
+        return item && item.Id;
+      })
+      .map(function (item) {
+        const albumId = String(item.Id);
+        let artist = 'Jellyfin';
+        if (item.AlbumArtist) {
+          artist = item.AlbumArtist;
+        } else if (Array.isArray(item.Artists) && item.Artists.length > 0) {
+          artist = item.Artists.join(', ');
+        }
+        return {
+          id: albumId,
+          title: item.Name || 'Unknown Album',
+          artist: artist,
+          kind: 'album',
+          artwork: buildJellyfinImageUrl(albumId, authQ),
+          childUrl: appendAuthQuery(
+            baseUrl +
+              '/Items?ParentId=' + encodeURIComponent(albumId) +
+              '&IncludeItemTypes=Audio&SortBy=IndexNumber,SortName&SortOrder=Ascending',
+            authQ
+          ),
+        };
+      });
+
+    if (albumItems.length > 0) {
+      sections.push({
+        id: 'favorite-albums',
+        title: translateText('favorites.albums', 'Favorite Albums'),
+        layout: 'shelf',
+        items: albumItems,
+      });
+    }
+  }
+
+  if (pageNum === 1 && playlistsRes && playlistsRes.ok && playlistsRes.data) {
+    const rawPlaylists = Array.isArray(playlistsRes.data.Items) ? playlistsRes.data.Items : [];
+    const playlistItems = rawPlaylists
+      .filter(function (item) {
+        return item && item.Id && item.MediaType !== 'Video';
+      })
+      .map(function (item) {
+        const plId = String(item.Id);
+        return {
+          id: plId,
+          title: item.Name || 'Playlist',
+          subtitle: item.Overview || 'Jellyfin',
+          kind: 'playlist',
+          artwork: buildJellyfinImageUrl(plId, authQ),
+          childUrl: appendAuthQuery(
+            baseUrl +
+              '/Items?ParentId=' + encodeURIComponent(plId) +
+              '&IncludeItemTypes=Audio&SortBy=IndexNumber,SortName&SortOrder=Ascending',
+            authQ
+          ),
+        };
+      });
+
+    if (playlistItems.length > 0) {
+      sections.push({
+        id: 'playlists',
+        title: translateText('favorites.playlists', 'Playlists'),
+        layout: 'shelf',
+        items: playlistItems,
+      });
+    }
+  }
+
+  const tracksData = tracksRes && tracksRes.ok && tracksRes.data ? tracksRes.data : {};
+  const rawTracks = Array.isArray(tracksData.Items) ? tracksData.Items : [];
+  const trackItems = rawTracks
+    .filter(function (item) {
+      return item && (item.Type === 'Audio' || (!item.Type && item.RunTimeTicks !== undefined));
+    })
+    .map(function (item) {
+      const t = formatAudioItem(item);
+      return {
+        id: t.id,
+        title: t.title,
+        artist: t.artist,
+        album: t.album,
+        albumId: t.albumId,
+        durationMs: t.durationMs,
+        artwork: buildJellyfinImageUrl(t.coverId, authQ),
+        quality: t.quality,
+        kind: 'track',
+      };
+    });
+
+  if (trackItems.length > 0) {
+    sections.push({
+      id: 'favorite-tracks',
+      title: translateText('favorites.tracks', 'Favorite Songs'),
+      layout: 'tracks',
+      items: trackItems,
+    });
+  }
+
+  const rawCount = rawTracks.length;
+  const totalCount =
+    typeof tracksData.TotalRecordCount === 'number' ? tracksData.TotalRecordCount : 0;
+  const hasMore =
+    totalCount > 0 ? startIndex + rawCount < totalCount : rawCount >= PAGE_SIZE;
+
+  const result = {
+    sections: sections,
+    hasMore: hasMore,
+  };
+  if (hasMore) {
+    result.cursor = String(pageNum + 1);
+  }
+  return result;
+}
+
+/**
+ * 获取 Jellyfin 歌单详情与曲目列表
+ * 优先调用 /Playlists/{id}/Items，失败时回退至 /Items?ParentId={id}
+ * @param {string} playlistId - 歌单 ID
+ * @param {object|number} page - 分页参数 ({ limit, cursor } 或页码数字)
+ */
+async function getJellyfinPlaylist(playlistId, page) {
+  const id = String(playlistId || '').trim();
+  const baseUrl = getBaseUrl();
+  if (!id || !baseUrl) {
+    return { id: id, name: id, items: [], hasMore: false };
+  }
+
+  const rawLimit = page && typeof page === 'object' ? Number(page.limit) : NaN;
+  const limit = Number.isFinite(rawLimit)
+    ? Math.max(1, Math.min(200, Math.floor(rawLimit)))
+    : 50;
+  const pageNum = parsePageNumber(page);
+  const startIndex = (pageNum - 1) * limit;
+
+  const authQ = await auth();
+  const headers = buildRequestHeadersObject();
+  const userInfo = await ensureUserId(authQ, headers);
+  if (userInfo.unauthorized) {
+    throw new Error('Unauthorized (HTTP 401)');
+  }
+
+  const userId = userInfo.userId;
+  const itemsEndpoint = userId
+    ? baseUrl + '/Users/' + encodeURIComponent(userId) + '/Items'
+    : baseUrl + '/Items';
+
+  const playlistItemsUrl = appendAuthQuery(
+    baseUrl +
+      '/Playlists/' + encodeURIComponent(id) +
+      '/Items?Limit=' + limit + '&StartIndex=' + startIndex +
+      (userId ? '&UserId=' + encodeURIComponent(userId) : ''),
+    authQ
+  );
+
+  let tracksRes = null;
+  let metaRes = null;
+
+  if (pageNum === 1) {
+    const metaUrl = appendAuthQuery(
+      userId
+        ? itemsEndpoint + '/' + encodeURIComponent(id)
+        : baseUrl + '/Items?Ids=' + encodeURIComponent(id),
+      authQ
+    );
+    const results = await Promise.all([
+      fetchJellyfinJson(playlistItemsUrl, headers),
+      fetchJellyfinJson(metaUrl, headers),
+    ]);
+    tracksRes = results[0];
+    metaRes = results[1];
+  } else {
+    tracksRes = await fetchJellyfinJson(playlistItemsUrl, headers);
+  }
+
+  if (tracksRes && tracksRes.unauthorized) {
+    throw new Error('Jellyfin session expired or unauthorized');
+  }
+
+  // /Playlists/{id}/Items 失败时回退至通用父目录查询 /Items?ParentId={id}
+  if (!tracksRes || !tracksRes.ok) {
+    const fallbackUrl = appendAuthQuery(
+      itemsEndpoint +
+        '?ParentId=' + encodeURIComponent(id) +
+        '&IncludeItemTypes=Audio&Limit=' + limit + '&StartIndex=' + startIndex,
+      authQ
+    );
+    tracksRes = await fetchJellyfinJson(fallbackUrl, headers);
+    if (tracksRes && tracksRes.unauthorized) {
+      throw new Error('Jellyfin session expired or unauthorized');
+    }
+  }
+
+  if (!tracksRes || !tracksRes.ok || !tracksRes.data) {
+    const code = tracksRes && tracksRes.status ? tracksRes.status : 0;
+    throw new Error('Failed to load Jellyfin playlist (HTTP ' + code + ')');
+  }
+
+  const rawTracks = Array.isArray(tracksRes.data.Items) ? tracksRes.data.Items : [];
+  const items = rawTracks
+    .filter(function (item) {
+      return item && (item.Type === 'Audio' || (!item.Type && item.RunTimeTicks !== undefined));
+    })
+    .map(function (item) {
+      const t = formatAudioItem(item);
+      return {
+        id: t.id,
+        title: t.title,
+        artist: t.artist,
+        album: t.album,
+        albumId: t.albumId,
+        durationMs: t.durationMs,
+        artwork: buildJellyfinImageUrl(t.coverId, authQ),
+        quality: t.quality,
+      };
+    });
+
+  let metaName = '';
+  let metaOverview = '';
+  if (metaRes && metaRes.ok && metaRes.data) {
+    const metaObj = Array.isArray(metaRes.data.Items)
+      ? (metaRes.data.Items[0] || {})
+      : metaRes.data;
+    metaName = metaObj.Name || '';
+    metaOverview = metaObj.Overview || '';
+  }
+
+  const totalCount =
+    typeof tracksRes.data.TotalRecordCount === 'number'
+      ? tracksRes.data.TotalRecordCount
+      : 0;
+  const hasMore =
+    totalCount > 0 ? startIndex + rawTracks.length < totalCount : rawTracks.length >= limit;
+
+  const out = {
+    id: id,
+    name: metaName || id,
+    description: metaOverview || '',
+    owner: 'Jellyfin',
+    artwork: buildJellyfinImageUrl(id, authQ),
+    trackCount: totalCount || items.length,
+    hasMore: hasMore,
+    items: items,
+  };
+  if (hasMore) {
+    out.cursor = String(pageNum + 1);
+  }
+  return out;
 }

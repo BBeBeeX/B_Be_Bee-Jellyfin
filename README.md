@@ -47,6 +47,8 @@
 | `exploreUrl` | JSON 数组 | 3 个发现栏目：Recently added / Alphabetical / Playlists |
 | `ruleExplore` | `$.Items[*]` | 行类型 `=album`，`childUrl` 获取专辑内音频曲目 |
 | `ruleRecommend` | `@js:buildRecommendList(result)` | 专辑推荐流（带 Fisher-Yates 随机打乱） |
+| `ruleFavorites` | `@js:getJellyfinFavorites(page)` | 登录用户收藏页（收藏专辑、音频歌单、收藏歌曲分页） |
+| `rulePlaylist` | `@js:getJellyfinPlaylist(id, page)` | 歌单详情与曲目分页（优先 `/Playlists/{id}/Items`，回退 `/Items?ParentId=`） |
 | `ruleStream.url` | `={{@js:getBaseUrl()}}/Audio/{{track.id}}/stream?static=true...` | 原生静态音频流，支持 HTTP 范围请求与精准拖拽（seekable） |
 | `ruleLyric.lyric` | `={{@js:getJellyfinLyrics()}}` | 从 `/Audio/{id}/Lyrics` 解析 100ns 刻度至标准 LRC 同步歌词 |
 | `needsLyricSource` | `true` | 若 Jellyfin 服务端无歌词或返回 404，自动回退到应用内置/第三方歌词源（如 LRCLIB） |
