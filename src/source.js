@@ -914,6 +914,34 @@ function parsePageNumber(page) {
 }
 
 /**
+ * 判断 Jellyfin /Items 分页响应是否还有下一页
+ * 优先使用服务端返回的 TotalRecordCount 与 StartIndex（缺失时按 page 与 pageSize 推导）；
+ * 若服务端未返回 TotalRecordCount，则回退按本页返回条数是否达到 pageSize 推断
+ * @param {object} res - Jellyfin /Items 接口响应对象
+ * @param {number|object} [page] - 当前页码（从 1 开始）或 PageRequest 对象
+ * @param {number} [pageSize] - 单页请求条数上限
+ */
+function hasMoreJellyfinItems(res, page, pageSize) {
+  const root = res || {};
+  const items = Array.isArray(root.Items) ? root.Items : (Array.isArray(root) ? root : []);
+  if (items.length === 0) return false;
+  const limit = typeof pageSize === 'number' && pageSize > 0 ? pageSize : 50;
+  const pageNum = parsePageNumber(page);
+  const startIndex =
+    typeof root.StartIndex === 'number' && Number.isFinite(root.StartIndex) && root.StartIndex >= 0
+      ? root.StartIndex
+      : (pageNum - 1) * limit;
+  if (
+    typeof root.TotalRecordCount === 'number' &&
+    Number.isFinite(root.TotalRecordCount) &&
+    root.TotalRecordCount >= 0
+  ) {
+    return startIndex + items.length < root.TotalRecordCount;
+  }
+  return items.length >= limit;
+}
+
+/**
  * 获取 Jellyfin 登录用户的收藏页数据（收藏的专辑、歌单、收藏的歌曲）
  * 第 1 页并发拉取三类内容；第 2 页起仅分页拉取收藏的歌曲
  * @param {number|object} page - 页码（ruleFavorites.favorites 传入从 1 开始的数字）

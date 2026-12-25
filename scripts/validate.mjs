@@ -13,15 +13,17 @@ const isTestMode = args.includes('--test')
 
 /* ── 规则与字段定义 ────────────────────────────────────────────────────────── */
 
+const LIST_FIELDS = ['trackList', 'title', 'trackId', 'artist', 'album', 'albumId', 'artwork', 'durationMs', 'quality', 'streamUrl', 'childUrl', 'kind', 'hasMore']
+
 const RULE_FIELDS = {
-  ruleSearch: ['trackList', 'title', 'trackId', 'artist', 'album', 'albumId', 'artwork', 'durationMs', 'quality', 'streamUrl', 'childUrl', 'kind'],
-  ruleSearchArtist: ['trackList', 'title', 'trackId', 'artist', 'album', 'albumId', 'artwork', 'durationMs', 'quality', 'streamUrl', 'childUrl', 'kind'],
-  ruleExplore: ['trackList', 'title', 'trackId', 'artist', 'album', 'albumId', 'artwork', 'durationMs', 'quality', 'streamUrl', 'childUrl', 'kind'],
-  ruleTrackList: ['trackList', 'title', 'trackId', 'artist', 'album', 'albumId', 'artwork', 'durationMs', 'quality', 'streamUrl', 'childUrl', 'kind'],
+  ruleSearch: LIST_FIELDS,
+  ruleSearchArtist: LIST_FIELDS,
+  ruleExplore: LIST_FIELDS,
+  ruleTrackList: LIST_FIELDS,
   ruleAlbum: ['title', 'artist', 'artwork', 'year', 'description', 'trackCount', 'trackListUrl', 'childUrl'],
   ruleStream: ['url', 'headers', 'mimeType', 'codec', 'bitrateKbps', 'sampleRate', 'byteLength', 'seekable', 'expiresAt', 'quality', 'qualities'],
-  ruleRecommend: ['trackList', 'title', 'trackId', 'artist', 'album', 'albumId', 'artwork', 'durationMs', 'quality', 'streamUrl', 'childUrl', 'kind'],
-  ruleFavorites: ['favorites', 'trackList', 'title', 'trackId', 'artist', 'album', 'albumId', 'artwork', 'durationMs', 'quality', 'streamUrl', 'childUrl', 'kind'],
+  ruleRecommend: LIST_FIELDS,
+  ruleFavorites: ['favorites', ...LIST_FIELDS],
   rulePlaylist: ['playlist', 'name', 'description', 'artwork', 'trackList', 'trackId', 'title', 'artist', 'durationMs'],
   ruleLyric: ['lyric', 'format', 'offsetMs'],
 }
@@ -826,6 +828,116 @@ export async function runNegativeTests() {
           passed++
         } else {
           console.error('  FAIL: getJellyfinPlaylist unexpected result:', { plRes, plFbRes })
+          failed++
+        }
+      }
+
+      // 13. Schema & functional tests for ListRule hasMore
+      {
+        const baseValid = {
+          sourceUrl: 'https://test',
+          sourceName: 'Test',
+          loginUi: [{ id: 'user', label: 'User', type: 'text' }, { id: 'password', label: 'Pass', type: 'password' }],
+          loginMethods: [
+            { type: 'password', submitJs: 'return {}' },
+            { type: 'cookie', submitJs: 'return {}' },
+            { type: 'webview', webLoginUrl: 'https://test/web', submitJs: 'return {}' },
+          ],
+          ruleStream: { url: 'https://test/stream' },
+        }
+        const okDoc = {
+          ...baseValid,
+          ruleRecommend: { trackList: '$.Items[*]', trackId: '$.Id', title: '$.Name', hasMore: '@js:return false;' },
+          ruleSearch: { trackList: '$.Items[*]', trackId: '$.Id', title: '$.Name', hasMore: '@js:return true;' },
+          ruleExplore: { trackList: '$.Items[*]', trackId: '$.Id', title: '$.Name', hasMore: '@js:return false;' },
+          ruleTrackList: { trackList: '$.Items[*]', trackId: '$.Id', title: '$.Name', hasMore: '=false' },
+          ruleFavorites: { trackList: '$.Items[*]', trackId: '$.Id', title: '$.Name', hasMore: '=false' },
+        }
+        const okIssues = validateJellyfinDocument(okDoc)
+        if (okIssues.length === 0) {
+          console.log('  PASS: Accept string hasMore rule on ListRule blocks and ruleFavorites')
+          passed++
+        } else {
+          console.error('  FAIL: Valid hasMore schema rejected:', okIssues)
+          failed++
+        }
+
+        const badDoc = {
+          ...baseValid,
+          ruleExplore: { trackList: '$.Items[*]', trackId: '$.Id', title: '$.Name', hasMore: false },
+        }
+        assertHasError('Reject non-string hasMore in ruleExplore', validateJellyfinDocument(badDoc), ['hasMore', 'must be a rule string'])
+
+        const hmMore = runInContext(
+          'hasMoreJellyfinItems({ Items: new Array(50).fill({}), StartIndex: 0, TotalRecordCount: 120 }, 1, 50)',
+          ctx,
+        )
+        const hmExact = runInContext(
+          'hasMoreJellyfinItems({ Items: new Array(50).fill({}), StartIndex: 0, TotalRecordCount: 50 }, 1, 50)',
+          ctx,
+        )
+        const hmLast = runInContext(
+          'hasMoreJellyfinItems({ Items: new Array(20).fill({}), StartIndex: 100, TotalRecordCount: 120 }, 3, 50)',
+          ctx,
+        )
+        const hmNoStartMore = runInContext(
+          'hasMoreJellyfinItems({ Items: new Array(50).fill({}), TotalRecordCount: 120 }, 2, 50)',
+          ctx,
+        )
+        const hmNoStartDone = runInContext(
+          'hasMoreJellyfinItems({ Items: new Array(50).fill({}), TotalRecordCount: 100 }, 2, 50)',
+          ctx,
+        )
+        const hmNoTotalMore = runInContext(
+          'hasMoreJellyfinItems({ Items: new Array(50).fill({}) }, 1, 50)',
+          ctx,
+        )
+        const hmNoTotalDone = runInContext(
+          'hasMoreJellyfinItems({ Items: new Array(12).fill({}) }, 1, 50)',
+          ctx,
+        )
+        const hmEmpty = runInContext(
+          'hasMoreJellyfinItems({ Items: [], StartIndex: 0, TotalRecordCount: 120 }, 1, 50)',
+          ctx,
+        )
+
+        if (
+          hmMore === true &&
+          hmExact === false &&
+          hmLast === false &&
+          hmNoStartMore === true &&
+          hmNoStartDone === false &&
+          hmNoTotalMore === true &&
+          hmNoTotalDone === false &&
+          hmEmpty === false
+        ) {
+          console.log('  PASS: hasMoreJellyfinItems handles TotalRecordCount, StartIndex derivation, fallback, and empty items')
+          passed++
+        } else {
+          console.error('  FAIL: hasMoreJellyfinItems mismatch:', {
+            hmMore, hmExact, hmLast, hmNoStartMore, hmNoStartDone, hmNoTotalMore, hmNoTotalDone, hmEmpty,
+          })
+          failed++
+        }
+
+        const configOk =
+          typeof rawDoc.recommendUrl === 'string' &&
+          rawDoc.recommendUrl.includes('StartIndex=') &&
+          typeof rawDoc.ruleRecommend?.hasMore === 'string' && rawDoc.ruleRecommend.hasMore.trim() !== '' &&
+          typeof rawDoc.ruleSearch?.hasMore === 'string' && rawDoc.ruleSearch.hasMore.trim() !== '' &&
+          typeof rawDoc.ruleExplore?.hasMore === 'string' && rawDoc.ruleExplore.hasMore.trim() !== '' &&
+          typeof rawDoc.ruleTrackList?.hasMore === 'string' && rawDoc.ruleTrackList.hasMore.trim() !== ''
+        if (configOk) {
+          console.log('  PASS: source.json configures StartIndex on recommendUrl and hasMore on all ListRule blocks')
+          passed++
+        } else {
+          console.error('  FAIL: source.json missing StartIndex or hasMore rules:', {
+            recommendUrl: rawDoc.recommendUrl,
+            ruleRecommend: rawDoc.ruleRecommend?.hasMore,
+            ruleSearch: rawDoc.ruleSearch?.hasMore,
+            ruleExplore: rawDoc.ruleExplore?.hasMore,
+            ruleTrackList: rawDoc.ruleTrackList?.hasMore,
+          })
           failed++
         }
       }

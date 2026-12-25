@@ -43,10 +43,11 @@
 | `loginUi` | `[{ id: "user", ... }, { id: "password", ... }]` | 用户名与密码凭据输入界面规范 |
 | `loginUrl` | `{{@js:getBaseUrl()}}/Users/AuthenticateByName,...` | 用户名密码登录换取 Token 端点（POST JSON） |
 | `loginCheckJs` | JavaScript 代码字符串 | **双重会话校验引擎**（详见下文） |
-| `searchUrl` | `{{@js:getBaseUrl()}}/Items?searchTerm={{key}}...` | 歌曲搜索端点（分页参数 `StartIndex`） |
+| `searchUrl` | `{{@js:getBaseUrl()}}/Items?searchTerm={{key}}...` | 歌曲搜索端点（分页参数 `StartIndex`；`ruleSearch.hasMore` 基于 `TotalRecordCount` 判断下一页） |
 | `exploreUrl` | JSON 数组 | 3 个发现栏目：Recently added / Alphabetical / Playlists |
-| `ruleExplore` | `$.Items[*]` | 行类型 `=album`，`childUrl` 获取专辑内音频曲目 |
-| `ruleRecommend` | `@js:buildRecommendList(result)` | 专辑推荐流（带 Fisher-Yates 随机打乱） |
+| `ruleExplore` | `$.Items[*]` | 行类型 `=album`，`childUrl` 获取专辑内音频曲目（`hasMore` 基于 `TotalRecordCount` 分页） |
+| `ruleRecommend` | `@js:buildRecommendList(result)` | 专辑推荐流（带 Fisher-Yates 随机打乱，`recommendUrl` 使用 `StartIndex` 分页并声明 `hasMore`） |
+| `ruleTrackList` | `@js:getTrackListSongs(result)` | 专辑/父级曲目列表（单次返回完整曲目，`hasMore: "=false"`） |
 | `ruleFavorites` | `@js:getJellyfinFavorites(page)` | 登录用户收藏页（收藏专辑、音频歌单、收藏歌曲分页） |
 | `rulePlaylist` | `@js:getJellyfinPlaylist(id, page)` | 歌单详情与曲目分页（优先 `/Playlists/{id}/Items`，回退 `/Items?ParentId=`） |
 | `ruleStream.url` | `={{@js:getBaseUrl()}}/Audio/{{track.id}}/stream?static=true...` | 原生静态音频流，支持 HTTP 范围请求与精准拖拽（seekable） |

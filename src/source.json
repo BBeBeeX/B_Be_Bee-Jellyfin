@@ -133,7 +133,7 @@
   "loginCheckJs": "// Validate Jellyfin authentication and API responses\nconst res = result || {};\nif (res.AccessToken) {\n  src.vars.put('token', res.AccessToken);\n  src.cache.put('token', res.AccessToken);\n  if (res.User && res.User.Id) {\n    src.vars.put('userId', res.User.Id);\n    src.cache.put('userId', res.User.Id);\n  }\n  if (res.ServerId) {\n    src.vars.put('serverId', res.ServerId);\n  }\n  return true;\n}\nif (typeof login !== 'undefined' && login && (login.user || login.password)) {\n  return false;\n}\nif (typeof res === 'string' && (res.includes('<!DOCTYPE') || res.includes('<html'))) {\n  return false;\n}\nif (res.error || res.ErrorMessage || res.Message === 'Unauthorized') {\n  return false;\n}\nreturn true;",
   "searchUrl": "{{@js:getBaseUrl()}}/Items?searchTerm={{key}}&IncludeItemTypes=Audio&Recursive=true&Limit=50&StartIndex={{@js:(page-1)*50}}&{{@js:auth()}}",
   "exploreUrl": "[{\"title\":\"Recently added\",\"url\":\"{{@js:getBaseUrl()}}/Items?IncludeItemTypes=MusicAlbum&Recursive=true&SortBy=DateCreated&SortOrder=Descending&Limit=100&StartIndex={{@js:(page-1)*100}}&{{@js:auth()}}\"},{\"title\":\"Alphabetical\",\"url\":\"{{@js:getBaseUrl()}}/Items?IncludeItemTypes=MusicAlbum&Recursive=true&SortBy=SortName&SortOrder=Ascending&Limit=100&StartIndex={{@js:(page-1)*100}}&{{@js:auth()}}\"},{\"title\":\"Playlists\",\"url\":\"{{@js:getBaseUrl()}}/Items?IncludeItemTypes=Playlist&Recursive=true&SortBy=SortName&SortOrder=Ascending&Limit=100&StartIndex={{@js:(page-1)*100}}&{{@js:auth()}}\"}]",
-  "recommendUrl": "{{@js:getBaseUrl()}}/Items?IncludeItemTypes=MusicAlbum&Recursive=true&SortBy=DateCreated&SortOrder=Descending&Limit=50&{{@js:auth()}}",
+  "recommendUrl": "{{@js:getBaseUrl()}}/Items?IncludeItemTypes=MusicAlbum&Recursive=true&SortBy=DateCreated&SortOrder=Descending&Limit=50&StartIndex={{@js:(page-1)*50}}&{{@js:auth()}}",
   "ruleRecommend": {
     "trackList": "@js:\n// Extract and shuffle albums for recommendation shelf\nreturn buildRecommendList(result);",
     "trackId": "$.id",
@@ -141,7 +141,8 @@
     "artist": "$.artist",
     "kind": "=album",
     "artwork": "={{@js:getBaseUrl()}}/Items/{{item.coverId}}/Images/Primary?fillWidth=300&fillHeight=300&quality=90&{{@js:auth()}}",
-    "childUrl": "$.childUrl"
+    "childUrl": "$.childUrl",
+    "hasMore": "@js:\nreturn hasMoreJellyfinItems(result, typeof page !== 'undefined' ? page : 1, 50);"
   },
   "ruleFavorites": {
     "favorites": "@js:\nreturn getJellyfinFavorites(page);"
@@ -158,7 +159,8 @@
     "albumId": "$.albumId",
     "durationMs": "$.durationMs",
     "artwork": "={{@js:getBaseUrl()}}/Items/{{item.coverId}}/Images/Primary?fillWidth=300&fillHeight=300&quality=90&{{@js:auth()}}",
-    "quality": "$.quality"
+    "quality": "$.quality",
+    "hasMore": "@js:\nreturn hasMoreJellyfinItems(result, typeof page !== 'undefined' ? page : 1, 50);"
   },
   "ruleStream": {
     "url": "={{@js:getBaseUrl()}}/Audio/{{track.id}}/stream?static=true&{{@js:auth()}}",
@@ -172,7 +174,8 @@
     "artist": "$.AlbumArtist || $.Artists[0] || =Jellyfin",
     "kind": "=album",
     "artwork": "={{@js:getBaseUrl()}}/Items/{{item.Id}}/Images/Primary?fillWidth=300&fillHeight=300&quality=90&{{@js:auth()}}",
-    "childUrl": "={{@js:getBaseUrl()}}/Items?ParentId={{item.Id}}&IncludeItemTypes=Audio&SortBy=IndexNumber,SortName&SortOrder=Ascending&{{@js:auth()}}"
+    "childUrl": "={{@js:getBaseUrl()}}/Items?ParentId={{item.Id}}&IncludeItemTypes=Audio&SortBy=IndexNumber,SortName&SortOrder=Ascending&{{@js:auth()}}",
+    "hasMore": "@js:\nreturn hasMoreJellyfinItems(result, typeof page !== 'undefined' ? page : 1, 100);"
   },
   "ruleTrackList": {
     "trackList": "@js:\n// Extract songs from album or playlist response\nreturn getTrackListSongs(result);",
@@ -183,7 +186,8 @@
     "albumId": "$.albumId",
     "durationMs": "$.durationMs",
     "artwork": "={{@js:getBaseUrl()}}/Items/{{item.coverId}}/Images/Primary?fillWidth=300&fillHeight=300&quality=90&{{@js:auth()}}",
-    "quality": "$.quality"
+    "quality": "$.quality",
+    "hasMore": "=false"
   },
   "ruleAlbum": {
     "title": "$.Items[0].Album || =Jellyfin Album",
